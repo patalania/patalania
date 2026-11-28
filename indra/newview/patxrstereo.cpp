@@ -58,6 +58,7 @@
 #include "llvisualeffect.h"
 #include "rlvactions.h"
 
+#include <algorithm>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -631,6 +632,181 @@ bool PATXRStereo::beginEyes(const XrView views[2])
     return true;
 }
 
+namespace
+{
+    // RLVa @setoverlay depth (PATVROverlayDistance 0): what is visible in the view
+    // centre, from the left eye's depth buffer. A few rays around the head's
+    // view axis from the eye centre, each marched through the depth buffer
+    // (points along the ray projected into the left eye image, read
+    // asynchronously, used a frame later); the median of the rays is followed smoothly.
+    constexpr U32 OVL_RAYS = 5;
+    constexpr U32 OVL_STEPS = 48;
+    constexpr F32 OVL_NEAR = 0.1f;
+    constexpr F32 OVL_SPREAD = 0.02f; // rad between the centre ray and the others (~1.1 deg)
+    constexpr F32 OVL_TIME = 0.08f;   // s, time constant (about 0.25 s to settle)
+    GLuint sOvlPbo[2] = { 0, 0 };
+    GLuint sOvlFbo = 0;
+    F32 sOvlT[2][OVL_RAYS][OVL_STEPS];
+    F32 sOvlZ[2][OVL_RAYS][OVL_STEPS];   // view depth of the point in the left eye, < 0 = not sampled
+    F32 sOvlA[2] = { 0.f, 0.f }, sOvlB[2] = { 0.f, 0.f };
+    F32 sOvlFar[2] = { 1.f, 1.f };        // march limit of that frame (panel distance)
+    bool sOvlPending[2] = { false, false };
+    U32 sOvlSlot = 0;
+    F32 sOvlMeasured = -1.f;              // last median
+    F32 sOvlDepth = -1.f;                 // smoothed depth used for drawing
+    F64 sOvlLastTime = 0.0;
+
+    void readOverlaySlot(U32 slot)
+    {
+        if (!sOvlPending[slot])
+        {
+            return;
+        }
+        sOvlPending[slot] = false;
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, sOvlPbo[slot]);
+        const F32* d = (const F32*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, OVL_RAYS * OVL_STEPS * sizeof(F32), GL_MAP_READ_BIT);
+        if (!d)
+        {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            return;
+        }
+        F32 hits[OVL_RAYS];
+        for (U32 r = 0; r < OVL_RAYS; ++r)
+        {
+            F32 hit = sOvlFar[slot]; // nothing nearer than the panel: panel distance
+            bool have_prev = false;
+            F32 prev_t = 0.f, prev_f = 0.f;
+            for (U32 k = 0; k < OVL_STEPS; ++k)
+            {
+                const F32 z = sOvlZ[slot][r][k];
+                if (z < 0.f)
+                {
+                    have_prev = false;
+                    continue;
+                }
+                const F32 dv = d[r * OVL_STEPS + k];
+                const F32 ndc = 2.f * dv - 1.f;
+                const F32 surface = dv >= 0.999999f ? 1e9f : sOvlB[slot] / (ndc + sOvlA[slot]);
+                const F32 f = z - surface; // >= 0: the ray point is behind the visible surface
+                if (f >= 0.f)
+                {
+                    const F32 t = sOvlT[slot][r][k];
+                    hit = (have_prev && prev_f < 0.f) ? prev_t + (t - prev_t) * llclamp(prev_f / (prev_f - f), 0.f, 1.f) : t;
+                    break;
+                }
+                have_prev = true;
+                prev_t = sOvlT[slot][r][k];
+                prev_f = f;
+            }
+            hits[r] = hit;
+        }
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        std::sort(hits, hits + OVL_RAYS);
+        sOvlMeasured = hits[OVL_RAYS / 2];
+    }
+
+    void sampleOverlayDepth()
+    {
+        static LLCachedControl<F32> overlay_dist(gSavedSettings, "PATVROverlayDistance", 0.f);
+        if ((F32)overlay_dist > 0.f || !RlvActions::hasBehaviour(RLV_BHVR_SETOVERLAY) || !sEyeRT[0].getDepth())
+        {
+            sOvlDepth = -1.f;
+            return;
+        }
+        GLint old_read_fbo = 0, old_pack = 0, old_align = 4;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_read_fbo);
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &old_pack);
+        glGetIntegerv(GL_PACK_ALIGNMENT, &old_align);
+        if (!sOvlPbo[0])
+        {
+            glGenBuffers(2, sOvlPbo);
+            for (GLuint pbo : sOvlPbo)
+            {
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+                glBufferData(GL_PIXEL_PACK_BUFFER, OVL_RAYS * OVL_STEPS * sizeof(F32), nullptr, GL_STREAM_READ);
+            }
+            glGenFramebuffers(1, &sOvlFbo);
+        }
+        // last frame's samples (done on the GPU by now), then follow smoothly
+        readOverlaySlot(sOvlSlot ^ 1u);
+        const F32 panel = PATXRUI::panelDistance();
+        const F64 now = LLTimer::getTotalSeconds();
+        const F32 dt = sOvlLastTime > 0.0 ? (F32)llmin(0.2, now - sOvlLastTime) : 0.f;
+        sOvlLastTime = now;
+        if (sOvlMeasured > 0.f)
+        {
+            const F32 target = llclamp(sOvlMeasured, OVL_NEAR, panel);
+            if (sOvlDepth <= 0.f)
+            {
+                sOvlDepth = target;
+            }
+            const F32 a = 1.f - expf(-dt / OVL_TIME);
+            sOvlDepth = expf(logf(sOvlDepth) + (logf(target) - logf(sOvlDepth)) * a);
+        }
+        static F64 s_last_log = 0.0;
+        if (now - s_last_log > 2.0)
+        {
+            s_last_log = now;
+            LL_INFOS("PATXR") << llformat("RLV overlay depth: measured %.3f m, used %.3f m (%.2f .. %.2f m)", sOvlMeasured,
+                                          sOvlDepth, OVL_NEAR, panel) << LL_ENDL;
+        }
+
+        // this frame's samples
+        const U32 slot = sOvlSlot;
+        sOvlSlot ^= 1u;
+        sOvlA[slot] = sProj[0][2][2];
+        sOvlB[slot] = sProj[0][3][2];
+        sOvlFar[slot] = panel;
+        const F32 near_z = sOvlB[slot] / (-1.f + sOvlA[slot]);
+        const F32* tan = sEyeTan[0];
+        const LLVector3 origin = (sEyeOrigin[0] + sEyeOrigin[1]) * 0.5f;
+        const LLVector3 right = -sEyeLeft[0];
+        const F32 ox[OVL_RAYS] = { 0.f, OVL_SPREAD, -OVL_SPREAD, 0.f, 0.f };
+        const F32 oy[OVL_RAYS] = { 0.f, 0.f, 0.f, OVL_SPREAD, -OVL_SPREAD };
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, sOvlFbo);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sEyeRT[0].getDepth(), 0);
+        glReadBuffer(GL_NONE);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, sOvlPbo[slot]);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        const bool complete = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        for (U32 r = 0; r < OVL_RAYS; ++r)
+        {
+            LLVector3 dir = sEyeAt[0] + right * ox[r] + sEyeUp[0] * oy[r];
+            dir.normVec();
+            for (U32 k = 0; k < OVL_STEPS; ++k)
+            {
+                const F32 t = 0.05f * powf(llmax(1.01f, panel / 0.05f), (F32)k / (F32)(OVL_STEPS - 1));
+                sOvlT[slot][r][k] = t;
+                sOvlZ[slot][r][k] = -1.f;
+                if (!complete)
+                {
+                    continue;
+                }
+                const LLVector3 v = origin + dir * t - sEyeOrigin[0];
+                const F32 z = v * sEyeAt[0];
+                if (z <= near_z * 1.01f)
+                {
+                    continue;
+                }
+                const S32 px = (S32)floorf(((v * right) / z - tan[0]) / (tan[1] - tan[0]) * (F32)sW);
+                const S32 py = (S32)floorf(((v * sEyeUp[0]) / z - tan[2]) / (tan[3] - tan[2]) * (F32)sH);
+                if (px < 0 || py < 0 || px >= sW || py >= sH)
+                {
+                    continue;
+                }
+                sOvlZ[slot][r][k] = z;
+                glReadPixels(px, py, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, (void*)(intptr_t)((r * OVL_STEPS + k) * sizeof(F32)));
+            }
+        }
+        sOvlPending[slot] = complete;
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, old_align);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, old_pack);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, old_read_fbo);
+    }
+}
+
 void PATXRStereo::renderEyes(const XrView views[2], const PATXRPalm palms[2])
 {
     if (!sInEyes)
@@ -640,6 +816,7 @@ void PATXRStereo::renderEyes(const XrView views[2], const PATXRPalm palms[2])
     finishEye(0, views[0], palms);
     renderSecondEye();
     finishEye(1, views[1], palms);
+    sampleOverlayDepth();
     restoreDesktop();
     sMirrorPending = true;
     if (sEyeFrames++ == 0)
@@ -845,8 +1022,8 @@ bool PATXRStereo::drawOverlay(LLViewerFetchedTexture* image, const LLColor4& col
     // width and height seen from its distance); black around it. Both eyes look
     // the same way (parallel views): same head-frame tangents in both eyes, i.e.
     // at infinity. Eye image x in 0..1 of a head-frame tangent t: (t - left) / (right - left).
-    // The rectangle is a head-locked plane at a finite distance (the panel's,
-    // PATVROverlayDistance > 0 overrides) in front of the eye centre: each eye
+    // The rectangle is a head-locked plane at a finite distance (what is seen in
+    // the view centre, at most the panel's; PATVROverlayDistance > 0 = fixed) in front of the eye centre: each eye
     // sees it from its own position, so it has the disparity of that distance
     // (at infinity, near objects behind the holes strained the eyes). Plane
     // parallel to the image planes: a head-frame tangent t from the centre is
@@ -855,7 +1032,9 @@ bool PATXRStereo::drawOverlay(LLViewerFetchedTexture* image, const LLColor4& col
     F32 hw = 0.5f, hh = 0.3f;
     PATXRUI::panelHalfTangents(hw, hh);
     static LLCachedControl<F32> overlay_dist(gSavedSettings, "PATVROverlayDistance", 0.f);
-    const F32 d = (F32)overlay_dist > 0.f ? llclamp((F32)overlay_dist, 0.3f, 100.f) : PATXRUI::panelDistance();
+    // 0 = dynamic: what is visible in the view centre (sampleOverlayDepth), at most the panel's distance
+    const F32 d = (F32)overlay_dist > 0.f ? llclamp((F32)overlay_dist, 0.05f, 100.f)
+                                          : (sOvlDepth > 0.f ? sOvlDepth : PATXRUI::panelDistance());
     const LLVector3 off = sEyeOrigin[sCurEye] - (sEyeOrigin[0] + sEyeOrigin[1]) * 0.5f;
     const F32 ex = -(off * sEyeLeft[sCurEye]), ey = off * sEyeUp[sCurEye], ez = off * sEyeAt[sCurEye];
     const F32 dz = llmax(0.05f, d - ez);
@@ -1163,6 +1342,19 @@ void PATXRStereo::release(bool viewer_shutdown)
         glDeleteFramebuffers(1, &sDrawFbo);
         sDrawFbo = 0;
     }
+    if (sOvlFbo)
+    {
+        glDeleteFramebuffers(1, &sOvlFbo);
+        sOvlFbo = 0;
+    }
+    if (sOvlPbo[0])
+    {
+        glDeleteBuffers(2, sOvlPbo);
+        sOvlPbo[0] = sOvlPbo[1] = 0;
+    }
+    sOvlPending[0] = sOvlPending[1] = false;
+    sOvlDepth = sOvlMeasured = -1.f;
+    sOvlLastTime = 0.0;
     if (!viewer_shutdown)
     {
         if (sEyeBuffers)
