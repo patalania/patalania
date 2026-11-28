@@ -1632,11 +1632,21 @@ void PATXRSession::worldHovered()
     sWorldHovered = true;
 }
 
+namespace
+{
+    bool sCursorToViewCentre = false;
+}
+
+void PATXRSession::cursorToViewCentre(bool on)
+{
+    sCursorToViewCentre = on;
+}
+
 void PATXRSession::cursorCentre(S32& x, S32& y)
 {
-    if (!sXR.uiActive || !gViewerWindow)
+    if (!sXR.uiActive || !gViewerWindow || !sCursorToViewCentre)
     {
-        return;
+        return; // panel centre
     }
     LLVector3 origin, at;
     PATXRStereo::realCamera(origin, at);
@@ -1873,6 +1883,10 @@ void PATXRSession::cameraAnimationStart(LLVector3d&)
 }
 
 void PATXRSession::cursorCentre(S32&, S32&)
+{
+}
+
+void PATXRSession::cursorToViewCentre(bool)
 {
 }
 

@@ -160,7 +160,9 @@ void LLToolCamera::pickCallback(const LLPickInfo& pick_info)
     camera->mMouseDownX = pick_info.mMousePt.mX;
     camera->mMouseDownY = pick_info.mMousePt.mY;
 
+    PATXRSession::cursorToViewCentre(true); // <PAT:XR> VR: here the centre is where the focus is seen
     gViewerWindow->moveCursorToCenter();
+    PATXRSession::cursorToViewCentre(false); // </PAT:XR>
 
     // Potentially recenter if click outside rectangle
     LLViewerObject* hit_obj = pick_info.getObject();
