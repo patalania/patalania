@@ -110,6 +110,11 @@ namespace PATXRUI
     // through the LOCAL point p (on the panel plane or its extension beyond the panel).
     bool windowPointTowards(const XrVector3f& p, F32& x, F32& y);
 
+    // Angular size of the UI panel as placed (width/height from its size and
+    // distance): half width and half height as tangents. RLVa @setoverlay in VR
+    // is shown in a head-locked rectangle of this size.
+    void panelHalfTangents(F32& half_w, F32& half_h);
+
     // UI scale while the UI is on the panel (1 otherwise).
     F32 uiScale();
 }

@@ -1291,6 +1291,22 @@ void PATXRUI::setPointerNear(F32 dist)
     sPtrNear = dist;
 }
 
+void PATXRUI::panelHalfTangents(F32& half_w, F32& half_h)
+{
+    static LLCachedControl<F32> width(gSavedSettings, "PATVRUIWidth", 2.3f);
+    const F32 w = sPlaced ? sW : llclamp((F32)width, MIN_WIDTH, MAX_WIDTH);
+    F32 h = sPlaced ? sH : 0.f;
+    if (!sPlaced)
+    {
+        const S32 ww = gViewerWindow ? gViewerWindow->getWindowWidthRaw() : 0;
+        const S32 wh = gViewerWindow ? gViewerWindow->getWindowHeightRaw() : 0;
+        h = (ww > 0 && wh > 0) ? w * (F32)wh / (F32)ww : w * 0.5625f;
+    }
+    const F32 d = distance();
+    half_w = 0.5f * w / d;
+    half_h = 0.5f * h / d;
+}
+
 F32 PATXRUI::uiScale()
 {
     static LLCachedControl<F32> scale(gSavedSettings, "PATVRUIScale", 1.75f);

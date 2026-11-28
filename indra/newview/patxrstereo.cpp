@@ -31,6 +31,7 @@
 #if PAT_XR
 
 #include "patxrstereo.h"
+#include "patxrui.h"
 #include "patxrkeyboard.h"
 
 #include "llagent.h"
@@ -132,9 +133,9 @@ namespace
     glm::mat4 sView[2];
     LLVector3 sEyeOrigin[2], sEyeAt[2], sEyeLeft[2], sEyeUp[2];
     U64 sEyeFrames = 0;
-    // RLVa @setoverlay, head-locked: the texture spans the union of both eye
-    // FOVs (tangents in the head frame) with the same mapping in both eyes, i.e.
-    // it sits at infinity and both eyes see the holes at the same place.
+    // RLVa @setoverlay, head-locked: the texture spans a rectangle centred in the
+    // view, as large as the UI panel appears (black around it), with the same
+    // head-frame tangents in both eyes, i.e. at infinity: both eyes see the holes at the same place.
     F32 sEyeTan[2][4] = {};          // per eye: left, right, down, up
     F32 sUnionTan[4] = { -1.f, 1.f, -1.f, 1.f };
     bool sHaveOverlayFrame = false;  // eye frame for the overlay pick (last rendered frame)
@@ -840,13 +841,16 @@ bool PATXRStereo::drawOverlay(LLViewerFetchedTexture* image, const LLColor4& col
     {
         return true; // never on the panel or flat over the eye
     }
+    // Head-locked, centred in the view, as large as the UI panel appears (its
+    // width and height seen from its distance); black around it. Both eyes look
+    // the same way (parallel views): same head-frame tangents in both eyes, i.e.
+    // at infinity. Eye image x in 0..1 of a head-frame tangent t: (t - left) / (right - left).
     const F32* et = sEyeTan[sCurEye];
-    const F32 uw = sUnionTan[1] - sUnionTan[0];
-    const F32 vh = sUnionTan[3] - sUnionTan[2];
-    // Eye edges in texture coordinates. Both eyes look the same way (parallel
-    // views), so the head-frame tangent is linear across each eye image.
-    const F32 u0 = (et[0] - sUnionTan[0]) / uw, u1 = (et[1] - sUnionTan[0]) / uw;
-    const F32 v0 = (et[2] - sUnionTan[2]) / vh, v1 = (et[3] - sUnionTan[2]) / vh;
+    F32 hw = 0.5f, hh = 0.3f;
+    PATXRUI::panelHalfTangents(hw, hh);
+    const F32 x0 = (-hw - et[0]) / (et[1] - et[0]), x1 = (hw - et[0]) / (et[1] - et[0]);
+    const F32 y0 = (-hh - et[2]) / (et[3] - et[2]), y1 = (hh - et[2]) / (et[3] - et[2]);
+    const F32 u0 = 0.f, u1 = 1.f, v0 = 0.f, v1 = 1.f;
 
     image->addTextureStats((F32)(sW * sH));
     image->setKnownDrawSize(sW, sH);
@@ -867,15 +871,39 @@ bool PATXRStereo::drawOverlay(LLViewerFetchedTexture* image, const LLColor4& col
         gGL.pushMatrix();
         gGL.loadIdentity();
 
+        // black outside the rectangle (alpha of the overlay colour, like its black texels)
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        gGL.color4f(0.f, 0.f, 0.f, color.mV[3]);
+        auto strip = [](F32 l, F32 b, F32 r, F32 t)
+        {
+            l = llclamp(l, 0.f, 1.f);
+            r = llclamp(r, 0.f, 1.f);
+            b = llclamp(b, 0.f, 1.f);
+            t = llclamp(t, 0.f, 1.f);
+            if (r <= l || t <= b)
+            {
+                return;
+            }
+            gGL.vertex2f(r, t); gGL.vertex2f(l, t); gGL.vertex2f(l, b);
+            gGL.vertex2f(r, t); gGL.vertex2f(l, b); gGL.vertex2f(r, b);
+        };
+        gGL.begin(LLRender::TRIANGLES);
+        strip(0.f, 0.f, x0, 1.f);  // left
+        strip(x1, 0.f, 1.f, 1.f);  // right
+        strip(x0, 0.f, x1, y0);    // below
+        strip(x0, y1, x1, 1.f);    // above
+        gGL.end();
+        gGL.flush();
+
         gGL.getTexUnit(0)->bind(image);
         gGL.color4fv(color.mV);
         gGL.begin(LLRender::TRIANGLES);
-        gGL.texCoord2f(u1, v1); gGL.vertex2f(1.f, 1.f);
-        gGL.texCoord2f(u0, v1); gGL.vertex2f(0.f, 1.f);
-        gGL.texCoord2f(u0, v0); gGL.vertex2f(0.f, 0.f);
-        gGL.texCoord2f(u1, v1); gGL.vertex2f(1.f, 1.f);
-        gGL.texCoord2f(u0, v0); gGL.vertex2f(0.f, 0.f);
-        gGL.texCoord2f(u1, v0); gGL.vertex2f(1.f, 0.f);
+        gGL.texCoord2f(u1, v1); gGL.vertex2f(x1, y1);
+        gGL.texCoord2f(u0, v1); gGL.vertex2f(x0, y1);
+        gGL.texCoord2f(u0, v0); gGL.vertex2f(x0, y0);
+        gGL.texCoord2f(u1, v1); gGL.vertex2f(x1, y1);
+        gGL.texCoord2f(u0, v0); gGL.vertex2f(x0, y0);
+        gGL.texCoord2f(u1, v0); gGL.vertex2f(x1, y0);
         gGL.end();
         gGL.flush();
         gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
@@ -899,8 +927,10 @@ bool PATXRStereo::drawOverlay(LLViewerFetchedTexture* image, const LLColor4& col
     if (now - last_log > 10.0)
     {
         last_log = now;
-        LL_INFOS("PATXR") << llformat("RLV overlay in the eyes: eye %d u %.3f..%.3f v %.3f..%.3f, colour %.2f %.2f %.2f alpha %.2f",
-                                      sCurEye, u0, u1, v0, v1, color.mV[0], color.mV[1], color.mV[2], color.mV[3]) << LL_ENDL;
+        LL_INFOS("PATXR") << llformat("RLV overlay in the eyes: eye %d, %.1f x %.1f deg (panel size), x %.3f..%.3f y %.3f..%.3f, "
+                                      "colour %.2f %.2f %.2f alpha %.2f",
+                                      sCurEye, 2.f * atanf(hw) * RAD_TO_DEG, 2.f * atanf(hh) * RAD_TO_DEG, x0, x1, y0, y1,
+                                      color.mV[0], color.mV[1], color.mV[2], color.mV[3]) << LL_ENDL;
     }
     return true;
 }
@@ -920,11 +950,13 @@ bool PATXRStereo::overlayCoord(const LLVector3& dir_agent, LLVector2& uv)
     }
     const F32 tx = (dir_agent * -sEyeLeft[0]) / f; // right
     const F32 ty = (dir_agent * sEyeUp[0]) / f;
-    const F32 u = (tx - sUnionTan[0]) / (sUnionTan[1] - sUnionTan[0]);
-    const F32 v = (ty - sUnionTan[2]) / (sUnionTan[3] - sUnionTan[2]);
+    F32 hw = 0.5f, hh = 0.3f;
+    PATXRUI::panelHalfTangents(hw, hh); // the rectangle drawOverlay() shows the overlay in
+    const F32 u = (tx + hw) / (2.f * hw);
+    const F32 v = (ty + hh) / (2.f * hh);
     if (!(u >= 0.f && u <= 1.f && v >= 0.f && v <= 1.f))
     {
-        return false; // outside the view, covered by the overlay
+        return false; // outside the rectangle: black, covered by the overlay
     }
     uv.set(llclamp(u, 0.f, 0.999f), llclamp(v, 0.f, 0.999f));
     return true;
