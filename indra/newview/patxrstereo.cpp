@@ -134,8 +134,8 @@ namespace
     LLVector3 sEyeOrigin[2], sEyeAt[2], sEyeLeft[2], sEyeUp[2];
     U64 sEyeFrames = 0;
     // RLVa @setoverlay, head-locked: the texture spans a rectangle centred in the
-    // view, as large as the UI panel appears (black around it), with the same
-    // head-frame tangents in both eyes, i.e. at infinity: both eyes see the holes at the same place.
+    // view, as large as the UI panel appears (black around it), on a plane at the
+    // panel's distance in front of the eye centre (drawOverlay).
     F32 sEyeTan[2][4] = {};          // per eye: left, right, down, up
     F32 sUnionTan[4] = { -1.f, 1.f, -1.f, 1.f };
     bool sHaveOverlayFrame = false;  // eye frame for the overlay pick (last rendered frame)
@@ -845,11 +845,24 @@ bool PATXRStereo::drawOverlay(LLViewerFetchedTexture* image, const LLColor4& col
     // width and height seen from its distance); black around it. Both eyes look
     // the same way (parallel views): same head-frame tangents in both eyes, i.e.
     // at infinity. Eye image x in 0..1 of a head-frame tangent t: (t - left) / (right - left).
+    // The rectangle is a head-locked plane at a finite distance (the panel's,
+    // PATVROverlayDistance > 0 overrides) in front of the eye centre: each eye
+    // sees it from its own position, so it has the disparity of that distance
+    // (at infinity, near objects behind the holes strained the eyes). Plane
+    // parallel to the image planes: a head-frame tangent t from the centre is
+    // (t * d - e_x) / (d - e_z) for an eye offset e from the centre.
     const F32* et = sEyeTan[sCurEye];
     F32 hw = 0.5f, hh = 0.3f;
     PATXRUI::panelHalfTangents(hw, hh);
-    const F32 x0 = (-hw - et[0]) / (et[1] - et[0]), x1 = (hw - et[0]) / (et[1] - et[0]);
-    const F32 y0 = (-hh - et[2]) / (et[3] - et[2]), y1 = (hh - et[2]) / (et[3] - et[2]);
+    static LLCachedControl<F32> overlay_dist(gSavedSettings, "PATVROverlayDistance", 0.f);
+    const F32 d = (F32)overlay_dist > 0.f ? llclamp((F32)overlay_dist, 0.3f, 100.f) : PATXRUI::panelDistance();
+    const LLVector3 off = sEyeOrigin[sCurEye] - (sEyeOrigin[0] + sEyeOrigin[1]) * 0.5f;
+    const F32 ex = -(off * sEyeLeft[sCurEye]), ey = off * sEyeUp[sCurEye], ez = off * sEyeAt[sCurEye];
+    const F32 dz = llmax(0.05f, d - ez);
+    const F32 tl = (-hw * d - ex) / dz, tr = (hw * d - ex) / dz;
+    const F32 tb = (-hh * d - ey) / dz, tt = (hh * d - ey) / dz;
+    const F32 x0 = (tl - et[0]) / (et[1] - et[0]), x1 = (tr - et[0]) / (et[1] - et[0]);
+    const F32 y0 = (tb - et[2]) / (et[3] - et[2]), y1 = (tt - et[2]) / (et[3] - et[2]);
     const F32 u0 = 0.f, u1 = 1.f, v0 = 0.f, v1 = 1.f;
 
     image->addTextureStats((F32)(sW * sH));
@@ -927,9 +940,9 @@ bool PATXRStereo::drawOverlay(LLViewerFetchedTexture* image, const LLColor4& col
     if (now - last_log > 10.0)
     {
         last_log = now;
-        LL_INFOS("PATXR") << llformat("RLV overlay in the eyes: eye %d, %.1f x %.1f deg (panel size), x %.3f..%.3f y %.3f..%.3f, "
-                                      "colour %.2f %.2f %.2f alpha %.2f",
-                                      sCurEye, 2.f * atanf(hw) * RAD_TO_DEG, 2.f * atanf(hh) * RAD_TO_DEG, x0, x1, y0, y1,
+        LL_INFOS("PATXR") << llformat("RLV overlay in the eyes: eye %d, %.1f x %.1f deg (panel size) at %.2f m, x %.3f..%.3f "
+                                      "y %.3f..%.3f, colour %.2f %.2f %.2f alpha %.2f",
+                                      sCurEye, 2.f * atanf(hw) * RAD_TO_DEG, 2.f * atanf(hh) * RAD_TO_DEG, d, x0, x1, y0, y1,
                                       color.mV[0], color.mV[1], color.mV[2], color.mV[3]) << LL_ENDL;
     }
     return true;

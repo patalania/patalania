@@ -114,6 +114,8 @@ namespace PATXRUI
     // distance): half width and half height as tangents. RLVa @setoverlay in VR
     // is shown in a head-locked rectangle of this size.
     void panelHalfTangents(F32& half_w, F32& half_h);
+    // Distance of the UI panel from the eyes (PATVRUIDistance, m).
+    F32 panelDistance();
 
     // UI scale while the UI is on the panel (1 otherwise).
     F32 uiScale();

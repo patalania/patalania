@@ -1291,6 +1291,11 @@ void PATXRUI::setPointerNear(F32 dist)
     sPtrNear = dist;
 }
 
+F32 PATXRUI::panelDistance()
+{
+    return distance();
+}
+
 void PATXRUI::panelHalfTangents(F32& half_w, F32& half_h)
 {
     static LLCachedControl<F32> width(gSavedSettings, "PATVRUIWidth", 2.3f);

@@ -27299,6 +27299,17 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <real>0.35</real>
     </map>
+    <key>PATVROverlayDistance</key>
+    <map>
+      <key>Comment</key>
+      <string>&lt;PAT:XR&gt; VR: distance (m) of the head-locked plane RLVa @setoverlay is shown on; 0 = the UI panel's distance (PATVRUIDistance).</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.0</real>
+    </map>
     <key>PATVRPointerNearDistance</key>
     <map>
       <key>Comment</key>
