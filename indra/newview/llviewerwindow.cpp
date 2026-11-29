@@ -4525,6 +4525,20 @@ void LLViewerWindow::updateWorldViewRect(bool use_full_window)
         // sending a signal with a new WorldView rect
         mOnWorldViewRectUpdated(old_world_rect_scaled, mWorldViewRectScaled);
     }
+    // <PAT:XR> A UI scale change alone (entering/leaving VR, here in mouselook where the
+    // world view is the whole window) leaves the raw rect unchanged; the scaled rect
+    // must follow anyway (mouselook crosshair, cursor centre and RLVa overlay used the old one).
+    else
+    {
+        const LLRect new_world_rect_scaled = calcScaledRect(mWorldViewRectRaw, mDisplayScale);
+        if (new_world_rect_scaled != mWorldViewRectScaled)
+        {
+            LLRect old_world_rect_scaled = mWorldViewRectScaled;
+            mWorldViewRectScaled = new_world_rect_scaled;
+            mOnWorldViewRectUpdated(old_world_rect_scaled, mWorldViewRectScaled);
+        }
+    }
+    // </PAT:XR>
 }
 
 void LLViewerWindow::saveLastMouse(const LLCoordGL &point)
